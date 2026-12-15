@@ -1219,4 +1219,83 @@ describe("custom provider manager example extension", () => {
 			fixture.cleanup();
 		}
 	});
+
+	it("overrides model api to openai-responses, strips default completions compat, survives sync, and resets cleanly", async () => {
+		const fixture = setup();
+		try {
+			const fetchMock = vi.fn(async (input: string | URL | Request) => {
+				if (input.toString() === "https://models.dev/api.json") {
+					return new Response(JSON.stringify({}), { status: 200 });
+				}
+				return new Response(
+					JSON.stringify({
+						data: [
+							{ id: "gpt-6-sol", context_window: 1050000 },
+							{ id: "devin/gpt-6-sol", context_window: 1050000 },
+						],
+					}),
+					{ status: 200 },
+				);
+			});
+			vi.stubGlobal("fetch", fetchMock);
+
+			await fixture.runProviderCommand(addManualProvider);
+			await fixture.runProviderCommand("model manual gpt-6-sol set api openai-responses");
+
+			// gpt-6-sol gets openai-responses without completions-only DEFAULT_COMPAT
+			const lastCall = fixture.registerProvider.mock.calls.at(-1)?.[1] as ProviderConfig;
+			const directModel = lastCall.models?.find((m) => m.id === "gpt-6-sol");
+			const prefixedModel = lastCall.models?.find((m) => m.id === "devin/gpt-6-sol");
+			expect(directModel?.api).toBe("openai-responses");
+			expect(directModel?.compat).toBeUndefined();
+			// devin/gpt-6-sol must NOT inherit api override from bare gpt-6-sol
+			expect(prefixedModel?.api).toBe("openai-completions");
+			expect(prefixedModel?.compat).toEqual({
+				supportsDeveloperRole: false,
+				maxTokensField: "max_tokens",
+			});
+
+			// Survives sync
+			await fixture.runProviderCommand("sync manual");
+			const afterSync = fixture.registerProvider.mock.calls.at(-1)?.[1] as ProviderConfig;
+			expect(afterSync.models?.find((m) => m.id === "gpt-6-sol")?.api).toBe("openai-responses");
+			expect(afterSync.models?.find((m) => m.id === "gpt-6-sol")?.compat).toBeUndefined();
+			expect(afterSync.models?.find((m) => m.id === "devin/gpt-6-sol")?.api).toBe("openai-completions");
+
+			// Rejects unsupported api
+			fixture.notify.mockClear();
+			await fixture.runProviderCommand("model manual gpt-6-sol set api bad-api");
+			expect(fixture.notify).toHaveBeenCalledWith(expect.stringMatching(/unsupported api/i), "error");
+
+			// Resets api cleanly back to openai-completions with DEFAULT_COMPAT
+			await fixture.runProviderCommand("model manual gpt-6-sol reset api");
+			const afterReset = fixture.registerProvider.mock.calls.at(-1)?.[1] as ProviderConfig;
+			expect(afterReset.models?.find((m) => m.id === "gpt-6-sol")?.api).toBe("openai-completions");
+			expect(afterReset.models?.find((m) => m.id === "gpt-6-sol")?.compat).toEqual({
+				supportsDeveloperRole: false,
+				maxTokensField: "max_tokens",
+			});
+			expect(readManualProvider(fixture).modelOverrides).toBeUndefined();
+		} finally {
+			fixture.cleanup();
+		}
+	});
+
+	it("edits api interactively via model menu", async () => {
+		const fixture = setup();
+		try {
+			mockModelDiscovery({ id: "vendor/model-a", context_window: 32000 });
+			await fixture.runProviderCommand(addManualProvider);
+			fixture.select
+				.mockResolvedValueOnce("编辑协议类型 (api)")
+				.mockResolvedValueOnce("openai-responses");
+			await fixture.runProviderCommand(manualModelCommand);
+			expectManualRuntimeModel(fixture, { api: "openai-responses" });
+			expect(readManualProvider(fixture).modelOverrides).toEqual({
+				"vendor/model-a": { api: "openai-responses" },
+			});
+		} finally {
+			fixture.cleanup();
+		}
+	});
 });

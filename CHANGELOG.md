@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Add persistent per-model `api` overrides (`openai-completions`, `openai-responses`, `openai-codex-responses`, `anthropic-messages`, `google-generative-ai`) via `/provider model <id> <modelId> set api <value>`, `reset api`, and the interactive `/provider model` editor.
+- Automatically drop the default `openai-completions`-only `compat` (`supportsDeveloperRole: false`, `maxTokensField: "max_tokens"`) when a model uses a non-completions API unless custom `compat` is explicitly configured.
+- Prevent bare-model `api` overrides (e.g. `gpt-6-sol`) from being inherited by provider-prefixed model IDs (e.g. `devin/gpt-6-sol`).
+
 ## 0.3.0
 
 - Add `/provider model` interactive editing for individual models, including provider/model selection, cancellation, and reset confirmation.

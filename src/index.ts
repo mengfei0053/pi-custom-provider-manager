@@ -132,6 +132,13 @@ interface ModelsDevCache {
 }
 
 const DEFAULT_API: Api = "openai-completions";
+const SUPPORTED_MODEL_APIS: readonly Api[] = [
+	"openai-completions",
+	"openai-responses",
+	"openai-codex-responses",
+	"anthropic-messages",
+	"google-generative-ai",
+];
 const DEFAULT_CONTEXT_WINDOW = 128000;
 const DEFAULT_MAX_TOKENS = 16384;
 const DEFAULT_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -139,6 +146,21 @@ const DEFAULT_COMPAT = {
 	supportsDeveloperRole: false,
 	maxTokensField: "max_tokens",
 } as ProviderModelConfig["compat"];
+
+function isDefaultCompletionsCompat(
+	compat: ProviderModelConfig["compat"] | undefined,
+): boolean {
+	if (!compat || typeof compat !== "object") {
+		return false;
+	}
+	const record = compat as Record<string, unknown>;
+	const keys = Object.keys(record);
+	return (
+		keys.length === 2 &&
+		record.supportsDeveloperRole === false &&
+		record.maxTokensField === "max_tokens"
+	);
+}
 const MODELS_DEV_URL = "https://models.dev/api.json";
 
 /**
@@ -412,7 +434,8 @@ function usage(): string {
 		"  /provider model <id> <modelId> set contextWindow <tokens>",
 		"  /provider model <id> <modelId> set thinking <off,low,medium,high,xhigh=max,max|none>",
 		"  /provider model <id> <modelId> set input <text,image>",
-		"  /provider model <id> <modelId> reset [contextWindow|thinking|input|all]",
+		"  /provider model <id> <modelId> set api <openai-completions|openai-responses|openai-codex-responses|anthropic-messages|google-generative-ai>",
+		"  /provider model <id> <modelId> reset [contextWindow|thinking|input|api|all]",
 		"  /provider delete <id>",
 		"",
 		"Run /provider add without arguments for an interactive setup wizard.",
@@ -608,17 +631,24 @@ function toManagedModel(
 	const modelsDevModel = modelsDevLookup.get(normalizeModelId(item.id));
 	const reasoning = detectReasoning(item, modelsDevModel);
 	const thinkingLevelMap = detectThinkingLevelMap(item, reasoning);
+	const api = provider.api ?? DEFAULT_API;
+	const compat =
+		api === "openai-completions"
+			? (provider.compat ?? DEFAULT_COMPAT)
+			: provider.compat && !isDefaultCompletionsCompat(provider.compat)
+				? provider.compat
+				: undefined;
 	return {
 		id: item.id,
 		name: getModelName(item, modelsDevModel),
-		api: provider.api ?? DEFAULT_API,
+		api,
 		reasoning,
 		thinkingLevelMap,
 		input: detectInputModalities(item, modelsDevModel),
 		cost: detectCost(item, modelsDevModel),
 		contextWindow: detectContextWindow(item, modelsDevModel),
 		maxTokens: detectMaxTokens(item, modelsDevModel),
-		compat: provider.compat ?? DEFAULT_COMPAT,
+		...(compat !== undefined ? { compat } : {}),
 	};
 }
 
@@ -797,15 +827,32 @@ function applyProviderModelOverride(
 	const byNormalized = Object.hasOwn(overrides, normalizedId)
 		? overrides[normalizedId]
 		: undefined;
-	const override = byId ?? byNormalized;
-	if (!override) {
+	const rawOverride = byId ?? byNormalized;
+	if (!rawOverride) {
 		return model;
 	}
-	return {
+	// Do not inherit protocol `api` across provider-prefixed model IDs (e.g. `gpt-6-sol` -> `devin/gpt-6-sol`).
+	const override: Partial<ManagedModelConfig> =
+		!byId && model.id.includes("/") && rawOverride.api !== undefined
+			? (() => {
+					const { api: _ignoredApi, ...rest } = rawOverride;
+					return rest;
+				})()
+			: rawOverride;
+	const merged: ManagedModelConfig = {
 		...model,
 		...override,
 		id: model.id,
 	};
+	if (
+		override.api &&
+		override.api !== "openai-completions" &&
+		override.compat === undefined &&
+		isDefaultCompletionsCompat(merged.compat)
+	) {
+		delete merged.compat;
+	}
+	return merged;
 }
 
 function getModelName(
@@ -933,8 +980,16 @@ function parseModelOverride(field: string, value: string): Partial<ManagedModelC
 		}
 		return { input: modalities as ("text" | "image")[] };
 	}
+	if (field === "api") {
+		if (!SUPPORTED_MODEL_APIS.includes(value as Api)) {
+			throw new Error(
+				`Unsupported api: ${value}. Use ${SUPPORTED_MODEL_APIS.join(", ")}.`,
+			);
+		}
+		return { api: value as Api };
+	}
 	if (field !== "thinking") {
-		throw new Error(`Unsupported model field: ${field}. Use contextWindow, thinking, or input.`);
+		throw new Error(`Unsupported model field: ${field}. Use contextWindow, thinking, input, or api.`);
 	}
 	const map: Record<string, string | null> = Object.fromEntries(
 		PI_THINKING_LEVELS.map((level) => [level, null]),
@@ -969,8 +1024,8 @@ function resetModelOverride(
 	key: string,
 	field: string,
 ): ManagedProviderConfig {
-	if (!["contextWindow", "thinking", "input", "all"].includes(field)) {
-		throw new Error("Reset field must be contextWindow, thinking, input, or all.");
+	if (!["contextWindow", "thinking", "input", "api", "all"].includes(field)) {
+		throw new Error("Reset field must be contextWindow, thinking, input, api, or all.");
 	}
 	const overrides = { ...provider.modelOverrides };
 	const override = { ...overrides[key] };
@@ -979,6 +1034,7 @@ function resetModelOverride(
 	} else {
 		if (field === "contextWindow") delete override.contextWindow;
 		else if (field === "input") delete override.input;
+		else if (field === "api") delete override.api;
 		else {
 			delete override.reasoning;
 			delete override.thinkingLevelMap;
@@ -1051,6 +1107,19 @@ async function promptInputOverride(
 	}
 }
 
+async function promptApiOverride(
+	ctx: ExtensionCommandContext,
+	model: ManagedModelConfig,
+): Promise<string | undefined> {
+	const current = model.api ?? DEFAULT_API;
+	const options = SUPPORTED_MODEL_APIS.map((api) =>
+		api === current ? `${api} (当前)` : api,
+	);
+	const choice = await ctx.ui.select("选择模型协议类型 (api)", options);
+	if (choice === undefined) return undefined;
+	return SUPPORTED_MODEL_APIS[options.indexOf(choice)];
+}
+
 async function collectModelCommandArgs(
 	args: string[],
 	config: ModelsConfig,
@@ -1071,7 +1140,7 @@ async function collectModelCommandArgs(
 	const model = provider.models?.find((item) => item.id === modelId);
 	if (!model) throw new Error(`Model not found: ${modelId}`);
 	const effective = applyProviderModelOverride(model, provider.modelOverrides);
-	const operations = ["查看当前配置", "编辑上下文长度", "编辑支持的思考强度", "恢复自动上下文长度", "恢复自动思考强度", "清除全部手动覆盖", "编辑支持的输入类型", "恢复自动输入类型"];
+	const operations = ["查看当前配置", "编辑上下文长度", "编辑支持的思考强度", "恢复自动上下文长度", "恢复自动思考强度", "清除全部手动覆盖", "编辑支持的输入类型", "恢复自动输入类型", "编辑协议类型 (api)", "恢复自动协议类型 (api)"];
 	const operation = await ctx.ui.select(`编辑 ${providerId}/${modelId} · 当前上下文 ${effective.contextWindow ?? DEFAULT_CONTEXT_WINDOW}`, operations);
 	if (operation === undefined) return undefined;
 	const prefix = [providerId, modelId];
@@ -1088,11 +1157,16 @@ async function collectModelCommandArgs(
 		const value = await promptInputOverride(ctx, effective);
 		return value === undefined ? undefined : [...prefix, "set", "input", value];
 	}
+	if (operation === operations[8]) {
+		const value = await promptApiOverride(ctx, effective);
+		return value === undefined ? undefined : [...prefix, "set", "api", value];
+	}
 	const resetFields: Record<string, string> = {
 		[operations[3]]: "contextWindow",
 		[operations[4]]: "thinking",
 		[operations[5]]: "all",
 		[operations[7]]: "input",
+		[operations[9]]: "api",
 	};
 	const field = resetFields[operation];
 	if (!field) return undefined;
@@ -1138,7 +1212,7 @@ async function handleModelCommand(
 	let next: ManagedProviderConfig;
 	if (action === "set") {
 		if (!field || !value || extra.length) {
-			throw new Error("Usage: /provider model <id> <modelId> set <contextWindow|thinking|input> <value>");
+			throw new Error("Usage: /provider model <id> <modelId> set <contextWindow|thinking|input|api> <value>");
 		}
 		const override = parseModelOverride(field, value);
 		next = { ...provider, modelOverrides: {
@@ -1146,7 +1220,7 @@ async function handleModelCommand(
 			[key]: { ...provider.modelOverrides?.[key], ...override },
 		} };
 	} else if (action === "reset") {
-		if (value !== undefined) throw new Error("Usage: /provider model <id> <modelId> reset [contextWindow|thinking|input|all]");
+		if (value !== undefined) throw new Error("Usage: /provider model <id> <modelId> reset [contextWindow|thinking|input|api|all]");
 		next = resetModelOverride(provider, key, field ?? "all");
 		// Fetch before writing so a failed reset leaves persisted overrides untouched.
 		next.models = await fetchRemoteModels(providerId, next);

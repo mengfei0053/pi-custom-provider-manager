@@ -5,7 +5,7 @@ Pi extension for managing OpenAI-compatible custom providers from a slash comman
 ## Features
 
 - `/provider add` / `sync` / `list` / `show` / `set` / `model` / `delete`
-- Persistent per-model context, thinking, and input modality overrides that take priority over sync metadata
+- Persistent per-model context, thinking, input modality, and protocol (`api`) overrides that take priority over sync metadata
 - Discovers models from `<baseUrl>/models`
 - Enriches model metadata from `https://models.dev/api.json`
 - Stores provider config in an extension-owned file instead of Pi's native `models.json`
@@ -69,6 +69,7 @@ Use the exact model ID from `/provider show <providerId>`, including prefixes su
 /provider model cpa devin/swe-2 set contextWindow 262000
 /provider model cpa devin/swe-2 set thinking medium,high,xhigh=max,max
 /provider model cpa devin/swe-2 set input text,image
+/provider model cpa gpt-6.2-sol set api openai-responses
 ```
 
 - `contextWindow` is a positive safe integer measured in tokens.
@@ -76,6 +77,7 @@ Use the exact model ID from `/provider show <providerId>`, including prefixes su
 - A mapping such as `xhigh=max` sends the provider's `max` value for Pi's `xhigh` level. Mappings must use known levels; `off` can only map to itself. List `off` explicitly to permit turning thinking off.
 - `/provider model cpa devin/swe-2 set thinking none` disables reasoning entirely.
 - `input` is a non-empty unique list of `text` and/or `image`. Select them interactively with **编辑支持的输入类型**, or use `set input text` / `set input text,image`. These are Pi model modalities, not an upload filename-extension allowlist; audio, video, and PDF are not supported model input modalities in this integration.
+- `api` overrides the per-model protocol (`openai-completions`, `openai-responses`, `openai-codex-responses`, `anthropic-messages`, or `google-generative-ai`). When switching away from `openai-completions`, the default completions-only `compat` (`supportsDeveloperRole: false`, `maxTokensField: "max_tokens"`) is omitted unless custom `compat` is explicitly set. Bare-ID `api` overrides do not leak onto prefixed IDs such as `devin/...`.
 - `show` displays the effective model and its manual override without fetching the network.
 
 Edits are saved in `provider.modelOverrides`, take effect immediately when the provider is re-registered, and survive `/provider sync` and Pi reload/restart. They change metadata; they cannot make an upstream model support a larger context, unsupported thinking parameter, or image input it cannot actually accept.
@@ -86,6 +88,7 @@ Clear one field or all manual fields to return to automatic discovery:
 /provider model cpa devin/swe-2 reset contextWindow
 /provider model cpa devin/swe-2 reset thinking
 /provider model cpa devin/swe-2 reset input
+/provider model cpa gpt-6.2-sol reset api
 /provider model cpa devin/swe-2 reset all
 ```
 
